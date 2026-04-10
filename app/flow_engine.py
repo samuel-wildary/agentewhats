@@ -53,6 +53,8 @@ class FlowEngine:
         message_text: str,
         phone: str | None = None,
         ctwa_clid: str = "",
+        message_id: str = "",
+        message_type: str = "text",
     ) -> None:
         had_existing_session = self.session_store.get_session(chat_id) is not None
         queue_size = self.session_store.enqueue_incoming_message(
@@ -60,6 +62,8 @@ class FlowEngine:
             message_text=message_text,
             phone=phone,
             ctwa_clid=ctwa_clid,
+            message_id=message_id,
+            message_type=message_type,
         )
 
         if not self.session_store.try_acquire_execution_lock(chat_id):
@@ -92,6 +96,8 @@ class FlowEngine:
                     chat_id=chat_id,
                     resolved_phone=resolved_phone,
                     message_text=pending_message.get("message_text", ""),
+                    message_id=pending_message.get("message_id", ""),
+                    message_type=pending_message.get("message_type", "text"),
                 )
         finally:
             self.session_store.set_session(chat_id, AGENT_FLOW_ID, AGENT_STEP_ID, is_executing=False)
@@ -117,11 +123,19 @@ class FlowEngine:
         chat_id: str,
         resolved_phone: str,
         message_text: str,
+        message_id: str,
+        message_type: str,
     ) -> None:
         reply_text = ""
         whatsapp_actions: list[dict[str, Any]] = []
         if self.agent:
-            reply_text, whatsapp_actions = self.agent.process_message(chat_id, message_text)
+            reply_text, whatsapp_actions = self.agent.process_message(
+                chat_id, 
+                message_text,
+                message_id,
+                message_type,
+                self.client
+            )
 
         if reply_text:
             delay = min(max(len(reply_text) * 0.03, 2), 6)

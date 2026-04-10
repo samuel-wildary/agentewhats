@@ -58,7 +58,7 @@ class SessionStore:
             return json.loads(data)
         return []
 
-    def add_message_to_history(self, chat_id: str, role: str, content: str) -> None:
+    def add_message_to_history(self, chat_id: str, role: str, content: Any) -> None:
         key = f"history:{chat_id}"
         history = self.get_history(chat_id)
         history.append({"role": role, "content": content})
@@ -73,6 +73,8 @@ class SessionStore:
         message_text: str,
         phone: str | None = None,
         ctwa_clid: str = "",
+        message_id: str = "",
+        message_type: str = "text",
     ) -> int:
         key = f"incoming_buffer:{chat_id}"
         payload = json.dumps(
@@ -80,6 +82,8 @@ class SessionStore:
                 "message_text": message_text,
                 "phone": phone or "",
                 "ctwa_clid": ctwa_clid,
+                "message_id": message_id,
+                "message_type": message_type,
             }
         )
         queue_size = self.redis.rpush(key, payload)

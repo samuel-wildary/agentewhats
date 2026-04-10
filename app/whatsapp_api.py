@@ -35,6 +35,12 @@ class WhatsAppApiClient:
     def mark_read(self, chat_id: str) -> dict[str, Any]:
         return self._post("/message/read", {"chatId": chat_id})
 
+    def download_media(self, message_id: str) -> dict[str, Any]:
+        return self._post("/message/download", {
+            "id": message_id,
+            "return_base64": True
+        })
+
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.instance_token:
             raise RuntimeError(

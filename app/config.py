@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     admin_user: str = "admin"
     admin_password: str = "admin123"
+    database_url: str = ""
+    fb_pixel_id: str = ""
+    fb_access_token: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

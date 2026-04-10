@@ -246,8 +246,11 @@ def webhook(payload: dict[str, Any], background_tasks: BackgroundTasks) -> dict[
     if data.get("fromMe"):
         return {"status": "ignored", "reason": "mensagem propria (fromMe)"}
 
-    message_type = data.get("type")
-    if message_type not in {"chat", "conversation", "text"}:
+    message_type = data.get("type", "text")
+    if message_type not in {
+        "chat", "conversation", "text", "extendedTextMessage", 
+        "image", "video", "audio", "ptt", "document"
+    }:
         return {"status": "ignored", "reason": f"tipo {message_type!r} nao tratado"}
 
     phone = data.get("resolvedPhone") or data.get("from", "")
@@ -270,12 +273,23 @@ def webhook(payload: dict[str, Any], background_tasks: BackgroundTasks) -> dict[
     logger.info("Telefone real: %s | Sessao: %s | Mensagem: %s", phone, session_id, message_text)
 
     try:
+        # Extract message ID
+        # Many gateways send message id as "id" or "key.id"
+        msg_id: str = ""
+        key_data = data.get("key")
+        if isinstance(key_data, dict):
+            msg_id = key_data.get("id", "")
+        if not msg_id:
+            msg_id = data.get("id", "")
+            
         background_tasks.add_task(
             flow_engine.handle_incoming_message,
             chat_id=session_id,
             phone=phone,
             message_text=message_text,
             ctwa_clid=ctwa_clid,
+            message_id=msg_id,
+            message_type=message_type,
         )
     except Exception as exc:  # pragma: no cover
         logger.exception("Erro ao colocar o processamento do webhook em background")

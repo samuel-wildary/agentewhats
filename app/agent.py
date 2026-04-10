@@ -8,6 +8,7 @@ from openai import OpenAI
 
 from app.config import get_settings
 from app.session_store import SessionStore
+from app.whatsapp_api import WhatsAppApiClient
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,19 @@ WHATSAPP_ACTION_TOOL = {
     },
 }
 
+TRIGGER_PURCHASE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "register_pixel_purchase",
+        "description": "Aciona o Pixel do Facebook informando que o cliente realizou o pagamento. SÓ CHAME ISSO SE VOCÊ TIVER CERTEZA QUE A IMAGEM RECEBIDA É UM COMPROVANTE VERDADEIRO DE TRANSFERÊNCIA DE R$ 24,90 para Samuel Wildary.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False
+        }
+    }
+}
+
 
 class HybridAgent:
     def __init__(self, session_store: SessionStore):
@@ -277,11 +291,51 @@ class HybridAgent:
             self.client = None
             logger.error("OPENAI_API_KEY nao configurada ou invalida.")
 
-    def process_message(self, chat_id: str, user_message: str) -> Tuple[str, List[Dict[str, Any]]]:
+    def process_message(self, chat_id: str, user_message: str, message_id: str, message_type: str, client: WhatsAppApiClient) -> Tuple[str, List[Dict[str, Any]]]:
         if not self.client:
             return "Estou em manutencao no momento por falta de configuracao da inteligencia.", []
 
-        self.session_store.add_message_to_history(chat_id, "user", user_message)
+        content_to_llm: Any = user_message
+
+        if message_type in ["image", "document", "audio", "ptt"] and message_id:
+            try:
+                media_info = client.download_media(message_id)
+                base64_data = media_info.get("data", {}).get("base64") or media_info.get("base64")
+                mimetype = media_info.get("data", {}).get("mimetype", "") or media_info.get("mimetype", "")
+                
+                if base64_data:
+                    if message_type in ["audio", "ptt"]:
+                        import base64
+                        from tempfile import NamedTemporaryFile
+                        audio_bytes = base64.b64decode(base64_data)
+                        with NamedTemporaryFile(delete=True, suffix=".ogg") as tmp:
+                            tmp.write(audio_bytes)
+                            tmp.flush()
+                            with open(tmp.name, "rb") as audio_file:
+                                transcript = self.client.audio.transcriptions.create(
+                                    model="whisper-1", 
+                                    file=audio_file
+                                )
+                                content_to_llm = f"[Áudio recebido do usuário, transcrição via Whisper]: {transcript.text}"
+                    elif message_type in ["image", "document"]:
+                        if "pdf" in mimetype.lower() or message_type == "document":
+                            import fitz
+                            import base64
+                            pdf_bytes = base64.b64decode(base64_data)
+                            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+                            page = doc.load_page(0)
+                            pix = page.get_pixmap()
+                            base64_data = base64.b64encode(pix.tobytes("jpeg")).decode("utf-8")
+                            mimetype = "image/jpeg"
+                        
+                        content_to_llm = [
+                            {"type": "text", "text": user_message or "Usuário enviou esta imagem."},
+                            {"type": "image_url", "image_url": {"url": f"data:{mimetype};base64,{base64_data}"}}
+                        ]
+            except Exception as e:
+                logger.error("Erro processando multimidia nativa CAPI/OpenAI: %s", e)
+
+        self.session_store.add_message_to_history(chat_id, "user", content_to_llm)
         history = self.session_store.get_history(chat_id)
 
         messages = [{"role": "system", "content": get_system_prompt()}]
@@ -292,7 +346,7 @@ class HybridAgent:
                 model=MODEL,
                 messages=messages,
                 temperature=0.7,
-                tools=[WHATSAPP_ACTION_TOOL],
+                tools=[WHATSAPP_ACTION_TOOL, TRIGGER_PURCHASE_TOOL],
                 tool_choice="auto",
             )
 
@@ -302,17 +356,18 @@ class HybridAgent:
 
             if message.tool_calls:
                 for tool_call in message.tool_calls:
-                    if tool_call.function.name != "execute_whatsapp_actions":
-                        continue
-                    try:
-                        args = json.loads(tool_call.function.arguments)
-                    except json.JSONDecodeError:
-                        logger.error("A IA retornou argumentos de funcao invalidos.")
-                        continue
-
-                    actions = args.get("actions", [])
-                    if isinstance(actions, list):
-                        whatsapp_actions.extend(actions)
+                    if tool_call.function.name == "execute_whatsapp_actions":
+                        try:
+                            args = json.loads(tool_call.function.arguments)
+                        except json.JSONDecodeError:
+                            logger.error("A IA retornou argumentos de funcao invalidos.")
+                            continue
+                        actions = args.get("actions", [])
+                        if isinstance(actions, list):
+                            whatsapp_actions.extend(actions)
+                            
+                    elif tool_call.function.name == "register_pixel_purchase":
+                        self._trigger_fb_purchase(chat_id)
 
             if ai_reply:
                 self.session_store.add_message_to_history(chat_id, "assistant", ai_reply)
@@ -327,3 +382,42 @@ class HybridAgent:
         except Exception:
             logger.exception("Erro ao chamar OpenAI")
             return "Tive um probleminha aqui na conexao. Pode repetir?", []
+
+    def _trigger_fb_purchase(self, chat_id: str) -> None:
+        if not self.settings.fb_pixel_id or not self.settings.fb_access_token:
+            logger.warning("Faltam configuracoes do FB Pixel para o evento de compra.")
+            return
+
+        session_data = self.session_store.get_session(chat_id)
+        ctwa_clid = session_data.get("ctwa_clid") if session_data else None
+        
+        url = f"https://graph.facebook.com/v19.0/{self.settings.fb_pixel_id}/events"
+        
+        import time
+        import requests
+        
+        payload = {
+            "data": [
+                {
+                    "event_name": "Purchase",
+                    "event_time": int(time.time()),
+                    "action_source": "system_generated",
+                    "user_data": {
+                        "client_userAgent": "WhatsApp",
+                        "ctwa_clid": ctwa_clid or ""
+                    },
+                    "custom_data": {
+                        "currency": "BRL",
+                        "value": 24.90
+                    }
+                }
+            ],
+            "access_token": self.settings.fb_access_token
+        }
+        
+        try:
+            res = requests.post(url, json=payload, timeout=10)
+            res.raise_for_status()
+            logger.info("CAPI Purchase disparado com sucesso para fb_pixel_id %s e %s", self.settings.fb_pixel_id, chat_id)
+        except Exception as e:
+            logger.error("Falha ao disparar FB CAPI. Erro: %s", e)
