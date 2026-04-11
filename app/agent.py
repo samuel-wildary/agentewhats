@@ -12,7 +12,6 @@ from app.whatsapp_api import WhatsAppApiClient
 
 logger = logging.getLogger(__name__)
 
-
 MODEL = "gpt-5.4-nano"
 FLOW_CONFIG_FILE = Path("app/data/flow_config.json")
 ASSETS_DIR = Path("assets")
@@ -310,6 +309,14 @@ def _build_runtime_system_prompt(history: list[dict[str, Any]]) -> tuple[str, An
     return prompt + "\n\n" + "\n".join(runtime_lines), "auto"
 
 
+def _resolve_next_card(cards: list[dict[str, Any]], history: list[dict[str, Any]]) -> dict[str, Any] | None:
+    executed_card_ids = set(_extract_executed_card_ids(history, cards))
+    for card in cards:
+        if str(card.get("id")) not in executed_card_ids:
+            return card
+    return None
+
+
 WHATSAPP_ACTION_TOOL = {
     "type": "function",
     "function": {
@@ -432,6 +439,22 @@ class HybridAgent:
 
         self.session_store.add_message_to_history(chat_id, "user", content_to_llm)
         history = self.session_store.get_history(chat_id)
+        config_data = _load_agent_config()
+        cards = config_data.get("cards", [])
+
+        next_card = _resolve_next_card(cards, history)
+        if next_card and str(next_card.get("id")) == str(cards[0].get("id")):
+            whatsapp_actions = _card_to_actions(next_card)
+            logger.info(
+                "Executando primeiro card de forma deterministica: %s | chat_id=%s",
+                next_card.get("id", ""),
+                chat_id,
+            )
+            if whatsapp_actions:
+                internal_note = INTERNAL_ACTION_NOTE_PREFIX
+                internal_note += json.dumps(whatsapp_actions, ensure_ascii=False)
+                self.session_store.add_message_to_history(chat_id, "assistant", internal_note)
+            return "", whatsapp_actions
 
         runtime_system_prompt, tool_choice = _build_runtime_system_prompt(history)
         messages = [{"role": "system", "content": runtime_system_prompt}]
