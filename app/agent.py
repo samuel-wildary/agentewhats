@@ -215,6 +215,100 @@ def get_system_prompt() -> str:
     return prompt
 
 
+INTERNAL_ACTION_NOTE_PREFIX = "[Sistema] O bot entregou arquivos via sistema: "
+
+
+def _card_to_actions(card: dict[str, Any]) -> list[dict[str, Any]]:
+    actions: list[dict[str, Any]] = []
+    for tool in card.get("tools", []):
+        if tool.get("kind") == "text":
+            actions.append({"type": "text", "text": str(tool.get("content") or "")})
+        elif tool.get("kind") == "media":
+            actions.append({"type": "media", "media_path": str(tool.get("asset") or "")})
+    return actions
+
+
+def _extract_executed_card_ids(history: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[str]:
+    expected_signatures = {
+        str(card.get("id")): json.dumps(_card_to_actions(card), ensure_ascii=False, sort_keys=True)
+        for card in cards
+    }
+    executed_card_ids: list[str] = []
+
+    for item in history:
+        content = item.get("content")
+        if item.get("role") != "assistant" or not isinstance(content, str):
+            continue
+        if not content.startswith(INTERNAL_ACTION_NOTE_PREFIX):
+            continue
+
+        raw_actions = content[len(INTERNAL_ACTION_NOTE_PREFIX) :].strip()
+        try:
+            parsed_actions = json.loads(raw_actions)
+        except json.JSONDecodeError:
+            continue
+
+        signature = json.dumps(parsed_actions, ensure_ascii=False, sort_keys=True)
+        for card_id, expected_signature in expected_signatures.items():
+            if signature == expected_signature:
+                executed_card_ids.append(card_id)
+                break
+
+    return executed_card_ids
+
+
+def _build_runtime_system_prompt(history: list[dict[str, Any]]) -> tuple[str, Any]:
+    data = _load_agent_config()
+    cards = data.get("cards", [])
+    prompt = get_system_prompt()
+
+    if not cards:
+        return prompt, "auto"
+
+    executed_card_ids = set(_extract_executed_card_ids(history, cards))
+    next_card_index = 0
+    while next_card_index < len(cards) and str(cards[next_card_index].get("id")) in executed_card_ids:
+        next_card_index += 1
+
+    runtime_lines = [
+        "ESTADO DO FUNIL:",
+        "- Respeite estritamente a ordem dos cards e nunca pule etapa.",
+    ]
+
+    if next_card_index >= len(cards):
+        runtime_lines.append("- Todos os cards ja foram executados. Responda normalmente sem reiniciar o funil.")
+        return prompt + "\n\n" + "\n".join(runtime_lines), "auto"
+
+    next_card = cards[next_card_index]
+    runtime_lines.extend(
+        [
+            f"- Proximo card esperado: {next_card.get('title', 'Sem titulo')} (id={next_card.get('id', '')}).",
+            f"- Gatilho a avaliar agora: {next_card.get('trigger', '')}",
+        ]
+    )
+
+    if next_card_index == 0:
+        runtime_lines.extend(
+            [
+                "- Esta e a primeira etapa do atendimento.",
+                "- Para a primeira mensagem do lead, chame execute_whatsapp_actions imediatamente com TODAS as tools do primeiro card na ordem cadastrada.",
+                "- Depois da tool, evite texto livre extra. Se escrever algo, nao repita o que as tools ja enviam.",
+            ]
+        )
+        return (
+            prompt + "\n\n" + "\n".join(runtime_lines),
+            {"type": "function", "function": {"name": "execute_whatsapp_actions"}},
+        )
+
+    runtime_lines.extend(
+        [
+            "- Se a mensagem atual satisfizer claramente o gatilho do proximo card, chame execute_whatsapp_actions com TODAS as tools desse card na ordem.",
+            "- Se ainda nao satisfizer o gatilho, responda em texto curto apenas para conduzir o lead ate o proximo card sem pular etapa.",
+        ]
+    )
+    return prompt + "\n\n" + "\n".join(runtime_lines), "auto"
+
+
 WHATSAPP_ACTION_TOOL = {
     "type": "function",
     "function": {
@@ -338,7 +432,8 @@ class HybridAgent:
         self.session_store.add_message_to_history(chat_id, "user", content_to_llm)
         history = self.session_store.get_history(chat_id)
 
-        messages = [{"role": "system", "content": get_system_prompt()}]
+        runtime_system_prompt, tool_choice = _build_runtime_system_prompt(history)
+        messages = [{"role": "system", "content": runtime_system_prompt}]
         messages.extend(history)
 
         try:
@@ -347,7 +442,7 @@ class HybridAgent:
                 messages=messages,
                 temperature=0.7,
                 tools=[WHATSAPP_ACTION_TOOL, TRIGGER_PURCHASE_TOOL],
-                tool_choice="auto",
+                tool_choice=tool_choice,
             )
 
             message = response.choices[0].message
@@ -373,7 +468,7 @@ class HybridAgent:
                 self.session_store.add_message_to_history(chat_id, "assistant", ai_reply)
 
             if whatsapp_actions:
-                internal_note = "[Sistema] O bot entregou arquivos via sistema: "
+                internal_note = INTERNAL_ACTION_NOTE_PREFIX
                 internal_note += json.dumps(whatsapp_actions, ensure_ascii=False)
                 self.session_store.add_message_to_history(chat_id, "assistant", internal_note)
 
