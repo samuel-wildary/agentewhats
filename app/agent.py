@@ -12,6 +12,7 @@ from app.whatsapp_api import WhatsAppApiClient
 
 logger = logging.getLogger(__name__)
 
+
 MODEL = "gpt-5.4-nano"
 FLOW_CONFIG_FILE = Path("app/data/flow_config.json")
 ASSETS_DIR = Path("assets")
