@@ -83,6 +83,10 @@ class FlowConfigPayload(BaseModel):
     config: dict
 
 
+class TestCapiPayload(BaseModel):
+    test_event_code: str = ""
+
+
 def _default_agent_dashboard_config() -> dict[str, Any]:
     return normalize_agent_config(
         {
@@ -226,6 +230,34 @@ def startup_event() -> None:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/api/test-capi", dependencies=[Depends(verify_credentials)])
+def test_capi(payload: TestCapiPayload):
+    if not settings.fb_pixel_id or not settings.fb_access_token:
+        raise HTTPException(status_code=400, detail="Pixel/Token nao configurados no .env")
+    import time
+    import requests
+    url = f"https://graph.facebook.com/v19.0/{settings.fb_pixel_id}/events"
+    data = {
+        "data": [{
+            "event_name": "Purchase",
+            "event_time": int(time.time()),
+            "action_source": "system_generated",
+            "user_data": {"client_user_agent": "WhatsApp/admin_tester"},
+            "custom_data": {"currency": "BRL", "value": 24.90}
+        }],
+        "access_token": settings.fb_access_token
+    }
+    if payload.test_event_code:
+        data["test_event_code"] = payload.test_event_code
+    try:
+        res = requests.post(url, json=data, timeout=10)
+        res.raise_for_status()
+        return {"status": "success", "meta": res.json()}
+    except requests.exceptions.RequestException as e:
+        detail = e.response.text if e.response is not None else str(e)
+        raise HTTPException(status_code=500, detail=detail)
 
 
 @app.post("/webhook")

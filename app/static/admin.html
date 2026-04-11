@@ -69,7 +69,10 @@
         <h1>Construtor Visual do Agente (Flow)</h1>
         <div class="muted">Arraste os blocos e conecte as etapas para orientar a IA.</div>
       </div>
-      <button class="save" id="saveButton" onclick="saveAll()">Salvar painel</button>
+      <div style="display:flex;gap:12px">
+        <button class="btn" onclick="testCapi()" style="background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.25)">Teste CAPI</button>
+        <button class="save" id="saveButton" onclick="saveAll()">Salvar painel</button>
+      </div>
     </div>
 
     <div class="layout">
@@ -483,6 +486,27 @@
       } catch(error) {
         console.error(error);
         toast('Erro ao enviar arquivo.', true);
+      }
+    }
+
+    async function testCapi() {
+      const code = prompt("Teste CAPI (Opcional): Se quiser que o evento vá para a sua aba de Eventos de Teste no Gerenciador da Meta, digite o código exato (ex: TEST12345). Ou então deixe em branco para enviar um disparo cego comum:");
+      if(code === null) return;
+      try {
+        toast('Enviando evento pra Meta...');
+        const res = await fetch('/api/test-capi', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ test_event_code: code })
+        });
+        if(!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Erro na requisicao');
+        }
+        toast('✅ Evento Aceito pela Meta!');
+      } catch (error) {
+        console.error(error);
+        toast('❌ Falha na CAPI: Verifique API Key.', true);
       }
     }
 
